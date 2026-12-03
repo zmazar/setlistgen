@@ -120,6 +120,11 @@ export function PlaylistBuilder({ summary, songs }: { summary: SetlistSummary; s
     for (const p of connected) matchRows(p.id, [{ key: row.key, artist: row.artist.trim(), title: row.title.trim() }]);
   }
 
+  /** Re-runs one cell's search after a failure, using whatever the row currently says. */
+  function retryCell(row: Row, provider: ProviderId) {
+    matchRows(provider, [{ key: row.key, artist: row.artist.trim(), title: row.title.trim() }]);
+  }
+
   function trackIdsFor(provider: ProviderId): string[] {
     const ids: string[] = [];
     for (const row of rows) {
@@ -356,7 +361,7 @@ export function PlaylistBuilder({ summary, songs }: { summary: SetlistSummary; s
                           </td>
                           {connected.map((p) => (
                             <td key={p.id} className="match">
-                              <MatchCell cell={row.cells[p.id]} />
+                              <MatchCell cell={row.cells[p.id]} onRetry={() => retryCell(row, p.id)} />
                             </td>
                           ))}
                         </tr>
@@ -408,15 +413,26 @@ function CreatedNote({ result, providerName }: { result: Created; providerName: 
   );
 }
 
-function MatchCell({ cell }: { cell: Cell | undefined }) {
+function MatchCell({ cell, onRetry }: { cell: Cell | undefined; onRetry: () => void }) {
   if (!cell) return <span className="muted">–</span>;
   if (cell.status === "loading") return <span className="muted">Searching…</span>;
-  if (!cell.match) {
+  // An error means the search never got an answer, so it's worth another try —
+  // and the reason is shown inline rather than hidden in a title tooltip, which
+  // is unreadable on touch devices. "Not found" below is a real answer, not a
+  // failure, so it offers no retry.
+  if (cell.error) {
     return (
-      <span className={cell.error ? "error" : "warn"} title={cell.error} style={{ color: cell.error ? undefined : "var(--warn)" }}>
-        ✗ {cell.error ? "Error" : "Not found"}
+      <span className="match-failed">
+        <span className="error">✗ Search failed</span>
+        <span className="muted small match-failed-detail">{cell.error}</span>
+        <button className="link-button" onClick={onRetry}>
+          Retry
+        </button>
       </span>
     );
+  }
+  if (!cell.match) {
+    return <span style={{ color: "var(--warn)" }}>✗ Not found</span>;
   }
   const m = cell.match;
   return (
