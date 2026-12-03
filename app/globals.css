@@ -72,6 +72,39 @@ a:hover {
   color: var(--text);
 }
 
+/* Scoped to the header: <main> shares .container, so .container itself must not be flex. */
+.site-header .container.header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.user-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.user-chip form {
+  display: contents;
+}
+.avatar {
+  border-radius: 50%;
+  display: block;
+  object-fit: cover;
+}
+.small-button {
+  padding: 6px 12px;
+  font-size: 0.85rem;
+}
+/* Reserves the slot so the header doesn't shift when identity streams in. */
+.auth-skeleton {
+  width: 104px;
+  height: 32px;
+  border-radius: 999px;
+  background: var(--border);
+}
+
 h1 {
   font-size: 1.6rem;
   margin: 0 0 4px;
@@ -263,4 +296,49 @@ td.num {
 }
 .banner.error {
   border-color: var(--error);
+}
+
+.callout {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--ok);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--ok) 10%, var(--surface));
+  animation: callout-in 180ms ease-out;
+}
+.callout.error {
+  border-color: var(--error);
+  background: color-mix(in srgb, var(--error) 10%, var(--surface));
+}
+.callout-icon {
+  font-size: 1.15rem;
+  line-height: 1;
+  color: var(--ok);
+}
+.callout.error .callout-icon {
+  color: var(--error);
+}
+.callout-detail {
+  display: block;
+  word-break: break-word;
+}
+
+@keyframes callout-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .callout {
+    animation: none;
+  }
 }

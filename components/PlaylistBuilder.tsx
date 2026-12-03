@@ -1,11 +1,12 @@
 "use client";
 
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import type { AuthStatus, ProviderStatus } from "@/app/api/auth/status/route";
 import type { ProviderId, TrackMatch } from "@/lib/providers/types";
 import type { SetlistSummary, Song } from "@/lib/setlistfm";
+import { SignInButton } from "./SignInButton";
 
-type ProviderStatus = { id: ProviderId; name: string; configured: boolean; connected: boolean };
 type MatchResult = { match: TrackMatch | null; error?: string };
 type Cell = { status: "loading" } | { status: "done"; match: TrackMatch | null; error?: string };
 
@@ -19,7 +20,7 @@ type Row = {
   cells: Partial<Record<ProviderId, Cell>>;
 };
 
-type Created = { url: string; added: number } | { error: string };
+type Created = { url: string; added: number; name: string } | { error: string };
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -31,12 +32,12 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
 export function PlaylistBuilder({ summary, songs }: { summary: SetlistSummary; songs: Song[] }) {
   const router = useRouter();
   const pathname = usePathname();
-  const searchParams = useSearchParams();
 
   const [rows, setRows] = useState<Row[]>(() =>
     songs.map((song, key) => ({ key, song, artist: song.artist, title: song.title, included: true, editing: false, cells: {} })),
   );
   const [providers, setProviders] = useState<ProviderStatus[] | null>(null);
+  const [user, setUser] = useState<AuthStatus["user"]>(null);
   const [banner, setBanner] = useState<{ kind: "error" | "ok"; text: string } | null>(null);
   const [name, setName] = useState(() =>
     [`${summary.artist} @ ${summary.venue}`, summary.city].filter(Boolean).join(", ") + ` (${summary.date})`,
@@ -48,26 +49,25 @@ export function PlaylistBuilder({ summary, songs }: { summary: SetlistSummary; s
   const loadStatus = useCallback(async () => {
     try {
       const res = await fetch("/api/auth/status");
-      const data = await res.json();
+      const data = (await res.json()) as AuthStatus & { error?: string };
       if (!res.ok) throw new Error(data.error ?? "Could not load connection status");
       setProviders(data.providers);
+      setUser(data.user);
     } catch (e) {
       setBanner({ kind: "error", text: e instanceof Error ? e.message : String(e) });
     }
   }, []);
 
-  // Surface the result of an OAuth round-trip, then clean the URL.
-  useEffect(() => {
-    const authError = searchParams.get("authError");
-    const connected = searchParams.get("connected");
-    if (authError) setBanner({ kind: "error", text: authError });
-    else if (connected) setBanner({ kind: "ok", text: `Connected to ${connected === "deezer" ? "Deezer" : "Spotify"}.` });
-    if (authError || connected) router.replace(pathname, { scroll: false });
-  }, [searchParams, router, pathname]);
-
   useEffect(() => {
     loadStatus();
   }, [loadStatus]);
+
+  // A 401 means the server dropped the token (expiry, or a failed refresh). Re-read status
+  // here, and refresh the route so the header's cached identity catches up too.
+  const onAuthLost = useCallback(() => {
+    loadStatus();
+    router.refresh();
+  }, [loadStatus, router]);
 
   const matchRows = useCallback(
     async (provider: ProviderId, targets: { key: number; artist: string; title: string }[]) => {
@@ -90,10 +90,10 @@ export function PlaylistBuilder({ summary, songs }: { summary: SetlistSummary; s
         const message = e instanceof Error ? e.message : String(e);
         setCells(() => ({ status: "done", match: null, error: message }));
         setBanner({ kind: "error", text: message });
-        if ((e as { status?: number }).status === 401) loadStatus();
+        if ((e as { status?: number }).status === 401) onAuthLost();
       }
     },
-    [loadStatus],
+    [onAuthLost],
   );
 
   // Match the whole setlist automatically for each connected provider, once.
@@ -132,23 +132,26 @@ export function PlaylistBuilder({ summary, songs }: { summary: SetlistSummary; s
   async function createPlaylist(provider: ProviderId) {
     setCreating((c) => ({ ...c, [provider]: true }));
     setCreated((c) => ({ ...c, [provider]: undefined }));
+    // Snapshot the name: the field stays editable while the request is in flight.
+    const playlistName = name.trim();
     try {
       const data = await postJson<{ url: string; added: number }>("/api/playlist", {
         provider,
-        name: name.trim(),
+        name: playlistName,
         description: `Setlist: ${summary.artist} at ${summary.venue}, ${summary.city} on ${summary.date}. Generated from setlist.fm.`,
         trackIds: trackIdsFor(provider),
       });
-      setCreated((c) => ({ ...c, [provider]: data }));
+      setCreated((c) => ({ ...c, [provider]: { ...data, name: playlistName } }));
     } catch (e) {
       setCreated((c) => ({ ...c, [provider]: { error: e instanceof Error ? e.message : String(e) } }));
-      if ((e as { status?: number }).status === 401) loadStatus();
+      if ((e as { status?: number }).status === 401) onAuthLost();
     } finally {
       setCreating((c) => ({ ...c, [provider]: false }));
     }
   }
 
-  async function disconnect(provider: ProviderId) {
+  /** Secondary providers only. The identity provider is dropped by Sign out in the header. */
+  async function unlink(provider: ProviderId) {
     await fetch(`/api/auth/${provider}/logout`, { method: "POST" });
     autoMatched.current.delete(provider);
     setRows((prev) =>
@@ -161,7 +164,7 @@ export function PlaylistBuilder({ summary, songs }: { summary: SetlistSummary; s
     loadStatus();
   }
 
-  const loginHref = (id: ProviderId) => `/api/auth/${id}/login?${new URLSearchParams({ returnTo: pathname })}`;
+  const linkHref = (id: ProviderId) => `/api/auth/${id}/login?${new URLSearchParams({ returnTo: pathname })}`;
   const includedCount = rows.filter((r) => r.included).length;
 
   return (
@@ -208,54 +211,63 @@ export function PlaylistBuilder({ summary, songs }: { summary: SetlistSummary; s
             ) : (
               <div style={{ display: "grid", gap: 10 }}>
                 {configured.map((p) => (
-                  <div key={p.id} className="row">
-                    <span className="grow">
-                      <span className={`provider-badge ${p.id}`} />
-                      <strong>{p.name}</strong>{" "}
-                      <span className="muted small">{p.connected ? "connected" : "not connected"}</span>
-                    </span>
-                    {p.connected ? (
-                      <>
-                        <button
-                          className="primary"
-                          disabled={creating[p.id] || !name.trim() || trackIdsFor(p.id).length === 0}
-                          onClick={() => createPlaylist(p.id)}
-                        >
-                          {creating[p.id] ? "Creating…" : `Create ${p.name} playlist (${trackIdsFor(p.id).length})`}
+                  <div key={p.id}>
+                    <div className="row">
+                      <span className="grow">
+                        <span className={`provider-badge ${p.id}`} />
+                        <strong>{p.name}</strong>{" "}
+                        <span className="muted small">
+                          {p.connected
+                            ? p.isIdentity
+                              ? `signed in${user ? ` as ${user.displayName}` : ""}`
+                              : "linked"
+                            : p.isIdentity
+                              ? "not signed in"
+                              : "not linked"}
+                        </span>
+                      </span>
+                      {p.connected ? (
+                        <>
+                          <button
+                            className="primary"
+                            disabled={creating[p.id] || !name.trim() || trackIdsFor(p.id).length === 0}
+                            onClick={() => createPlaylist(p.id)}
+                          >
+                            {creating[p.id] ? "Creating…" : `Create ${p.name} playlist (${trackIdsFor(p.id).length})`}
+                          </button>
+                          {/* No per-provider disconnect for the identity provider: dropping its
+                              token signs you out, which belongs to the header's Sign out. */}
+                          {!p.isIdentity && <button onClick={() => unlink(p.id)}>Unlink</button>}
+                        </>
+                      ) : p.isIdentity ? (
+                        <SignInButton />
+                      ) : user ? (
+                        <a className="button primary" href={linkHref(p.id)}>
+                          Link {p.name}
+                        </a>
+                      ) : (
+                        <button disabled title="Sign in with Spotify first">
+                          Link {p.name}
                         </button>
-                        <button onClick={() => disconnect(p.id)}>Disconnect</button>
-                      </>
-                    ) : (
-                      <a className="button primary" href={loginHref(p.id)}>
-                        Connect {p.name}
-                      </a>
-                    )}
-                    {(() => {
-                      const result = created[p.id];
-                      if (!result) return null;
-                      return (
-                        <div style={{ flexBasis: "100%" }} className="small">
-                          {"error" in result ? (
-                            <span className="error">{result.error}</span>
-                          ) : (
-                            <span className="ok">
-                              Created with {result.added} tracks:{" "}
-                              <a href={result.url} target="_blank" rel="noreferrer">
-                                open in {p.name}
-                              </a>
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })()}
+                      )}
+                    </div>
+                    {/* Always rendered so assistive tech sees an existing live region to announce into. */}
+                    <div role="status" aria-live="polite">
+                      {created[p.id] && <CreatedNote result={created[p.id]!} providerName={p.name} />}
+                    </div>
                   </div>
                 ))}
                 {unconfigured.map((p) => (
                   <div key={p.id} className="muted small">
                     <span className={`provider-badge ${p.id}`} style={{ opacity: 0.4 }} />
-                    {p.name} isn’t configured. Add its credentials to .env.local to enable it.
+                    {p.name} isn’t configured on this server.
                   </div>
                 ))}
+                {user && configured.some((p) => !p.isIdentity && p.connected) && (
+                  <p className="muted small" style={{ margin: 0 }}>
+                    Signing out also unlinks your other services.
+                  </p>
+                )}
               </div>
             )}
 
@@ -355,12 +367,44 @@ export function PlaylistBuilder({ summary, songs }: { summary: SetlistSummary; s
               </table>
             </div>
             {connected.length === 0 && providers !== null && (
-              <p className="muted small">Connect a service above to match these songs.</p>
+              <p className="muted small">Sign in with Spotify above to match these songs.</p>
             )}
           </section>
         </>
       )}
     </>
+  );
+}
+
+function CreatedNote({ result, providerName }: { result: Created; providerName: string }) {
+  if ("error" in result) {
+    return (
+      <div className="callout error">
+        <span className="callout-icon" aria-hidden="true">
+          ✗
+        </span>
+        <span className="grow">
+          <strong>Couldn’t create the {providerName} playlist</strong>
+          <span className="callout-detail small">{result.error}</span>
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="callout">
+      <span className="callout-icon" aria-hidden="true">
+        ✓
+      </span>
+      <span className="grow">
+        <strong>Playlist created on {providerName}</strong>
+        <span className="callout-detail small muted">
+          “{result.name}” · {result.added} {result.added === 1 ? "track" : "tracks"} added
+        </span>
+      </span>
+      <a className="button primary" href={result.url} target="_blank" rel="noreferrer">
+        Open in {providerName}
+      </a>
+    </div>
   );
 }
 

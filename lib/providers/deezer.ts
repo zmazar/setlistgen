@@ -1,6 +1,6 @@
 import { appUrl, requireEnv } from "../env";
 import { fetchJson, HttpError } from "../http";
-import type { MusicProvider, TrackCandidate } from "./types";
+import { type MusicProvider, PROVIDER_NAMES, type TrackCandidate } from "./types";
 
 // Written against the public Deezer API docs; untested until a Deezer app is available.
 const CONNECT = "https://connect.deezer.com/oauth";
@@ -33,7 +33,7 @@ type DeezerTrack = {
 
 export const deezer: MusicProvider = {
   id: "deezer",
-  name: "Deezer",
+  name: PROVIDER_NAMES.deezer,
 
   isConfigured: () => Boolean(process.env.DEEZER_APP_ID && process.env.DEEZER_SECRET),
 
