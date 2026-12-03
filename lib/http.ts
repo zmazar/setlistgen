@@ -4,6 +4,8 @@ export class HttpError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** Emitted as a Retry-After header. Used by the rate limiter. */
+    public retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = "HttpError";
@@ -74,11 +76,14 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, in
 export function errorResponse(error: unknown): Response {
   unstable_rethrow(error);
   if (error instanceof HttpError) {
-    return Response.json({ error: error.message }, { status: error.status });
+    // HttpError messages are written to be read by users, so they stay client-visible.
+    const headers = error.retryAfterSeconds ? { "Retry-After": String(error.retryAfterSeconds) } : undefined;
+    return Response.json({ error: error.message }, { status: error.status, headers });
   }
-  // Log a string, not the Error object: Next's dev code-frame renderer crashes under the
-  // WASM SWC bindings this machine falls back to, which drops the response.
-  console.error(`[setlistgen] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
-  const message = error instanceof Error ? error.message : "Internal error";
-  return Response.json({ error: message }, { status: 500 });
+  // Anything else is unplanned and may name internals, so the client gets a reference
+  // instead of the message. Log a string, not the Error object: Next's dev code-frame
+  // renderer crashes under the WASM SWC bindings this machine falls back to.
+  const ref = crypto.randomUUID().slice(0, 8);
+  console.error(`[setlistgen ${ref}] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+  return Response.json({ error: `Something went wrong (ref ${ref}).` }, { status: 500 });
 }

@@ -1,6 +1,6 @@
 import { appUrl, requireEnv } from "../env";
 import { fetchJson } from "../http";
-import type { MusicProvider, StoredToken, TrackCandidate } from "./types";
+import { type MusicProvider, PROVIDER_NAMES, type StoredToken, type TrackCandidate } from "./types";
 
 // Endpoints reflect the Feb 2026 Web API changes:
 // POST /me/playlists (not /users/{id}/playlists), POST /playlists/{id}/items (not /tracks),
@@ -51,11 +51,22 @@ type SpotifyTrack = {
   external_urls?: { spotify?: string };
 };
 
+type SpotifyMe = {
+  /** Spotify documents this as the account-linking key; `id` is explicitly not for that. */
+  account_id?: string;
+  id: string;
+  display_name?: string | null;
+  images?: { url: string; width?: number | null; height?: number | null }[];
+};
+
+/** Cap the avatar URL: it rides along in a 4KB session cookie. */
+const MAX_AVATAR_URL = 200;
+
 const stripQuotes = (s: string) => s.replace(/"/g, "");
 
 export const spotify: MusicProvider = {
   id: "spotify",
-  name: "Spotify",
+  name: PROVIDER_NAMES.spotify,
 
   isConfigured: () => Boolean(process.env.SPOTIFY_CLIENT_ID && process.env.SPOTIFY_CLIENT_SECRET),
 
@@ -75,6 +86,19 @@ export const spotify: MusicProvider = {
   refresh(token) {
     if (!token.refreshToken) throw new Error("No Spotify refresh token");
     return requestToken({ grant_type: "refresh_token", refresh_token: token.refreshToken }, token);
+  },
+
+  // Returns public profile fields only, which need no extra scope. Requesting
+  // user-read-private/user-read-email would 403 every already-connected user until
+  // they re-consented, since a refresh token never gains new scopes.
+  async getIdentity(accessToken) {
+    const me = await api<SpotifyMe>("/me", accessToken);
+    const avatar = [...(me.images ?? [])].sort((a, b) => (a.width ?? 9999) - (b.width ?? 9999))[0]?.url;
+    return {
+      accountId: me.account_id ?? me.id,
+      displayName: me.display_name ?? undefined,
+      avatarUrl: avatar && avatar.length <= MAX_AVATAR_URL ? avatar : undefined,
+    };
   },
 
   async search({ artist, title }, strict, accessToken) {
